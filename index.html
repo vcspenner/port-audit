@@ -306,10 +306,11 @@ table.t tr.go:hover td{background:#f6f8fb}
     <button id="btn-backup" class="btn" title="Download a full backup incl. drawings (Ctrl+S)">Backup</button>
     <button id="btn-restore" class="btn" title="Replace everything here with a backup file">Restore (replace)</button>
     <button id="btn-print" class="btn" title="Print or save as PDF">Print / PDF</button>
+    <button id="btn-stand" class="btn" title="One HTML file with the drawings, results and photos built in, to share">Save as standalone file</button>
   </div>
-  <input id="file" type="file" accept=".json,application/json,text/plain,application/octet-stream" hidden>
+  <input id="file" type="file" hidden>
   <input id="pdffile" type="file" accept=".pdf,application/pdf" multiple hidden>
-  <input id="mergefile" type="file" accept=".json,application/json,text/plain,application/octet-stream" hidden>
+  <input id="mergefile" type="file" multiple hidden>
 </header>
 
 <div id="filewarn" hidden><span>Opened as a local file on a phone. Data may not survive closing the browser here, so use <b>Live link</b> or <b>Backup</b> regularly.</span><button id="filewarn-x" aria-label="Dismiss">&times;</button></div>
@@ -426,6 +427,24 @@ table.t tr.go:hover td{background:#f6f8fb}
   <label><input type="checkbox" id="p-photos"> Photo pages</label>
   <p>In the print dialog, choose "Save as PDF" to get a file.</p>
   <div class="actions"><button class="btn" id="p-cancel">Cancel</button><button class="btn primary" id="p-go">Print</button></div>
+</dialog>
+
+<dialog id="standdlg">
+  <h3>Save as standalone file</h3>
+  <p>Creates one HTML file with this tool, all sheets and drawings, your results and your photos built in. Whoever opens it sees everything straight away, with nothing to import.</p>
+  <p style="color:var(--warn)"><b>The file contains your project drawings and results.</b> Share it only through OneDrive, Teams or email, never on a public site.</p>
+  <label style="display:block">Name<input id="st-title" style="display:block;width:100%;margin-top:3px;border:1px solid var(--line);border-radius:7px;padding:6px 8px"></label>
+  <label style="display:block">Photos
+    <select id="st-photos" class="sel" style="display:block;width:100%;margin-top:3px">
+      <option value="2560">Large, 2560 px: labels readable, about 0.7 MB per photo (recommended)</option>
+      <option value="1600">Medium, 1600 px: smaller file, about 0.3 MB per photo</option>
+      <option value="0">Original size: very large file</option>
+      <option value="none">No photos</option>
+    </select></label>
+  <label><input type="checkbox" id="st-design" checked> Include the design drawings (overlay)</label>
+  <p id="st-est" class="muted"></p>
+  <div class="actions"><button class="btn" id="st-cancel">Cancel</button><button class="btn primary" id="st-go">Create file</button></div>
+  <input id="selffile" type="file" accept=".html,text/html" hidden>
 </dialog>
 
 <dialog id="livedlg">
@@ -12890,8 +12909,11 @@ function findAlignmentPattern(matrix, alignmentPatternQuads, topRight, topLeft, 
 <script>
 "use strict";
 // ---------- constants ----------
-const STORE_KEY = "port-audit-v1";
-const DB_NAME = "port-audit-db";
+// A standalone audit file carries its data in <script id="preload-meta"> / <script id="preload-pack">
+// and keeps its own storage, so it never mixes with the reusable tool or other audits.
+const PRE = (() => { try { const el = document.getElementById("preload-meta"); return el ? JSON.parse(el.textContent) : null; } catch (e) { return null; } })();
+const STORE_KEY = PRE ? `port-audit-v1:${PRE.id}` : "port-audit-v1";
+const DB_NAME = PRE ? `port-audit-db:${PRE.id}` : "port-audit-db";
 const isTouch = matchMedia("(pointer: coarse)").matches;
 const isPhone = () => matchMedia("(max-width: 700px)").matches;
 const MK = isTouch ? 1.3 : 1;
@@ -13733,10 +13755,10 @@ async function compressImage(file) {
   const url = URL.createObjectURL(file);
   try {
     const im = new Image(); im.src = url; await im.decode();
-    const s = Math.min(1, 1600 / Math.max(im.naturalWidth, im.naturalHeight));
+    const s = Math.min(1, 4096 / Math.max(im.naturalWidth, im.naturalHeight));
     const c = document.createElement("canvas"); c.width = Math.round(im.naturalWidth * s); c.height = Math.round(im.naturalHeight * s);
     c.getContext("2d").drawImage(im, 0, 0, c.width, c.height);
-    return await new Promise((res, rej) => c.toBlob(b => b ? res(b) : rej(new Error("encode failed")), "image/jpeg", 0.8));
+    return await new Promise((res, rej) => c.toBlob(b => b ? res(b) : rej(new Error("encode failed")), "image/jpeg", 0.92));
   } finally { URL.revokeObjectURL(url); }
 }
 async function addPhotos(l, files) {
@@ -13745,7 +13767,8 @@ async function addPhotos(l, files) {
   for (const f of files) {
     if (!f || !String(f.type).startsWith("image/")) continue;
     try {
-      const blob = await compressImage(f), id = uidGen();
+      // keep the original photo (full resolution) so small label text stays readable
+      const blob = /^image\/(jpeg|png|webp)$/i.test(f.type) ? f : await compressImage(f), id = uidGen();
       await putRec("photos", { id, loc: l.uid, blob, created: Date.now() });
       l.photos.push(id); n++;
       if (window.Live) Live.sendPhoto(id);
@@ -13820,11 +13843,23 @@ function findings() {
     return { sh, p, ok, wrong, miss, a, d, labels: t.labels || 0, noted: (sh.noted || []).length, locs: locs.filter(l => !l.extra).length, extra: locs.filter(l => l.extra).length, countIssue };
   });
   const notedList = state.sheets.flatMap(sh => (sh.noted || []).map(t => ({ sh, t })));
-  return { field, extras, fmt, high, dupList, sheets, notedList, noted };
+  // labels physically seen on site: OK = the expected label, Wrong = what it actually reads, extra outlets = what was typed
+  const phys = new Map();
+  const norm = (s) => { const pl = parseLabel(s); return pl ? pl.list[0] : String(s).trim().toUpperCase(); };
+  const addPhys = (lab, l, how) => { if (!lab) return; if (!phys.has(lab)) phys.set(lab, []); phys.get(lab).push({ l, how }); };
+  for (const l of state.locs) {
+    if (l.extra) { for (const s of extraLabels(l)) addPhys(norm(s), l, "extra outlet"); continue; }
+    for (const x of l.labels) {
+      if (x.st === "ok") addPhys(x.t, l, "marked OK");
+      else if (x.st === "wrong" && String(x.seen || "").trim()) addPhys(norm(x.seen), l, `reads this (expected ${x.t})`);
+    }
+  }
+  const siteDups = [...phys.entries()].filter(v => v[1].length > 1).sort((a, b) => natCmp(a[0], b[0]));
+  return { field, extras, fmt, high, dupList, sheets, notedList, noted, siteDups };
 }
 function updateReportBadge() {
   let n = 0; for (const l of state.locs) for (const x of l.labels) if (x.st === "wrong" || x.st === "missing") n++;
-  n += state.locs.filter(l => l.extra).length;
+  n += state.locs.filter(l => l.extra).length + findings().siteDups.length;
   $("#btn-report").innerHTML = "Report" + (n ? `<span class="badge">${n}</span>` : "");
 }
 const elevStr = (o) => o ? `${o.n} (L ${o.L} \u00b7 M ${o.M} \u00b7 H ${o.H})` : "\u2014";
@@ -13842,6 +13877,11 @@ function reportHTML(forPrint) {
   h += F.field.length ? `<div class="tw"><table class="${T}"><thead><tr><th>Sheet</th><th>Location</th><th>Contractor label</th><th>Result</th><th>Label on site reads</th><th>LinkRunner</th><th>Notes</th></tr></thead><tbody>` +
     F.field.map(({ l, x }) => `<tr${go(l)}><td>${esc(l.sheet)}</td><td class="mono">${esc(locName(l))}</td><td class="mono"><b>${esc(x.t)}</b></td><td class="bad">${RES_NAME[x.st]}</td><td class="mono">${esc(x.seen)}</td><td>${esc([x.sw, x.port, x.vlan ? "VLAN " + x.vlan : ""].filter(Boolean).join(" "))}</td><td>${esc(l.notes)}</td></tr>`).join("") + `</tbody></table></div>`
     : none("Nothing found yet.");
+
+  h += H(`Found on site: same label at more than one place (${F.siteDups.length})`);
+  h += F.siteDups.length ? `<p class="${forPrint ? "" : "sub"}">Across all sheets. A label counts as seen when marked OK, typed as what a wrong label reads, or typed at an extra outlet.</p><div class="tw"><table class="${T}"><thead><tr><th>Label</th><th>Seen at</th></tr></thead><tbody>` +
+    F.siteDups.map(([t, v]) => `<tr${go(v[0].l)}><td class="mono bad">${esc(t)}</td><td>${v.map(e => `${esc(e.l.sheet)} \u00b7 <span class="mono">${esc(locName(e.l))}</span> (${esc(e.how)})`).join("<br>")}</td></tr>`).join("") + `</tbody></table></div>`
+    : none("None found so far.");
 
   h += H(`Found on site: outlets not on the drawing (${F.extras.length})`);
   h += F.extras.length ? `<div class="tw"><table class="${T}"><thead><tr><th>Sheet</th><th>Labels found</th><th>Notes</th><th class="n">Photos</th></tr></thead><tbody>` +
@@ -13883,6 +13923,7 @@ $("#rep-copy").onclick = async () => {
   const F = findings(), rows = [["Type", "Sheet", "Location", "Label", "Result", "Label on site reads", "Switch", "Port", "VLAN", "Notes"]];
   for (const { l, x } of F.field) rows.push(["Field", l.sheet, locName(l), x.t, RES_NAME[x.st], x.seen, x.sw, x.port, x.vlan, l.notes]);
   for (const l of F.extras) rows.push(["Extra outlet", l.sheet, "", extraLabels(l).join(", "), "Not on drawing", "", "", "", "", l.notes]);
+  for (const [t, v] of F.siteDups) rows.push(["Same label on site twice", v.map(e => e.l.sheet).join(", "), v.map(e => `${locName(e.l)} (${e.how})`).join(" | "), t, "", "", "", "", "", ""]);
   for (const { sh, t } of F.notedList) rows.push(["Contractor says missing", sh.id, "", t, "", "", "", "", "", ""]);
   for (const [t, ls] of F.dupList) rows.push(["Used twice", ls.map(l => l.sheet).join(", "), ls.map(l => locName(l)).join(" | "), t, "", "", "", "", "", ""]);
   for (const { l, x } of F.fmt) rows.push(["Format", l.sheet, locName(l), x.t, "Drawn as " + x.raw, "", "", "", "", ""]);
@@ -13945,77 +13986,114 @@ function csvCell(v) { v = String(v ?? ""); return /[;"\n\r]/.test(v) ? '"' + v.r
 $("#btn-csv").onclick = () => { download(`port-audit-${stamp()}.csv`, "\ufeff" + scheduleRows().map(r => r.map(csvCell).join(";")).join("\r\n"), "text/csv;charset=utf-8"); toast("CSV downloaded (semicolon separated)"); };
 $("#btn-copy").onclick = async () => { const rows = scheduleRows(); const ok = await copyText(rows.map(r => r.map(v => String(v ?? "").replace(/[\t\r\n]+/g, " ")).join("\t")).join("\r\n")); toast(ok ? `Copied ${rows.length - 1} rows. Paste into Excel.` : "Copy failed, use CSV instead"); };
 
-// ---------- backup / restore ----------
+// ---------- backup / restore / changes files ----------
+// File format: "PAUDIT1\n" + 4-byte header length + JSON header + raw photo and drawing bytes.
+// Photos stay as original image bytes (no text encoding), so files stay as small as possible.
+const PACK_MAGIC = "PAUDIT1\n";
+function packFile(kind, data, blobs, name) {
+  const index = blobs.map(b => ({ store: b.store, id: b.id, meta: b.meta || {}, size: b.blob.size, type: b.blob.type || "application/octet-stream" }));
+  const head = new TextEncoder().encode(JSON.stringify({ kind, exported: new Date().toISOString(), data, index }));
+  const len = new Uint8Array(4); new DataView(len.buffer).setUint32(0, head.length, true);
+  return new File([new TextEncoder().encode(PACK_MAGIC), len, head, ...blobs.map(b => b.blob)], name, { type: "application/octet-stream" });
+}
+async function unpackFile(file) {
+  const first = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+  if (new TextDecoder().decode(first.slice(0, 8)) === PACK_MAGIC) {
+    const len = new DataView(first.buffer).getUint32(8, true);
+    const head = JSON.parse(new TextDecoder().decode(await file.slice(12, 12 + len).arrayBuffer()));
+    let off = 12 + len;
+    const blobs = head.index.map(e => { const blob = file.slice(off, off + e.size, e.type); off += e.size; return Object.assign({}, e, { blob }); });
+    return { kind: head.kind, data: head.data, blobs };
+  }
+  // older text (JSON) files
+  const d = JSON.parse(await file.text()); const blobs = [];
+  for (const [id, r] of Object.entries(d.photos || {})) blobs.push({ store: "photos", id, meta: { loc: r.loc, created: r.created }, blob: dataURLToBlob(r.data) });
+  for (const [id, u] of Object.entries(d.images || {})) blobs.push({ store: "images", id, meta: {}, blob: dataURLToBlob(u) });
+  delete d.photos; delete d.images;
+  return { kind: d.format === "port-audit-changes" ? "changes" : "backup", data: d, blobs };
+}
+async function photoBlobs(ids) {
+  const out = [];
+  for (const id of ids) { try { const r = await getRec("photos", id); if (r) out.push({ store: "photos", id, meta: { loc: r.loc, created: r.created }, blob: r.blob }); } catch (e) {} }
+  return out;
+}
+async function shareOrDownload(file, doneMsg) {
+  try { if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: file.name }); toast(doneMsg); return true; } }
+  catch (e) { if (e && e.name === "AbortError") return false; }
+  download(file.name, file); toast(doneMsg); return true;
+}
+const mb = (n) => (n / 1048576).toFixed(n > 10485760 ? 0 : 1) + " MB";
 async function backup() {
-  const data = JSON.parse(JSON.stringify(state)); data.format = STORE_KEY; data.exported = new Date().toISOString();
-  data.photos = {}; data.images = {};
   toast("Preparing backup...");
-  for (const l of state.locs) for (const id of l.photos) { try { const r = await getRec("photos", id); if (r) data.photos[id] = { loc: r.loc, created: r.created, data: await blobToDataURL(r.blob) }; } catch (e) {} }
-  for (const sh of state.sheets) for (const w of ["ab", "de"]) { try { const r = await getRec("images", `${sh.id}|${w}`); if (r) data.images[`${sh.id}|${w}`] = await blobToDataURL(r.blob); } catch (e) {} }
-  download(`port-audit-backup-${stamp()}.json`, JSON.stringify(data), "application/json");
-  state.meta.changes = 0; persist(false); state.meta.changes = 0; updateBackupBadge();
-  toast(`Backup downloaded (${Object.keys(data.photos).length} photos, ${Object.keys(data.images).length} drawings)`);
+  const data = JSON.parse(JSON.stringify(state));
+  const blobs = await photoBlobs(state.locs.flatMap(l => l.photos));
+  const nPh = blobs.length;
+  for (const sh of state.sheets) for (const w of ["ab", "de"]) { try { const r = await getRec("images", `${sh.id}|${w}`); if (r) blobs.push({ store: "images", id: `${sh.id}|${w}`, blob: r.blob }); } catch (e) {} }
+  const file = packFile("backup", data, blobs, `port-audit-backup-${stamp()}.paudit`);
+  if (await shareOrDownload(file, `Backup ready: ${nPh} photos, ${blobs.length - nPh} drawings, ${mb(file.size)}`)) { state.meta.changes = 0; persist(false); state.meta.changes = 0; updateBackupBadge(); }
 }
 $("#btn-backup").onclick = backup;
 $("#btn-restore").onclick = () => $("#file").click();
 $("#file").onchange = async (e) => {
   const f = e.target.files[0]; e.target.value = ""; if (!f) return;
   try {
-    const data = JSON.parse(await f.text());
+    const { data, blobs } = await unpackFile(f);
     if (!data || !Array.isArray(data.locs) || !Array.isArray(data.sheets)) throw new Error("not a backup");
     if (!confirm(`Replace everything here with "${f.name}" (${data.sheets.length} sheets, ${data.locs.length} locations)?`)) return;
-    const photos = data.photos || {}, images = data.images || {}; delete data.photos; delete data.images; delete data.format; delete data.exported;
+    toast("Restoring...");
     await clearStore("photos"); await clearStore("images"); for (const u of urlCache.values()) URL.revokeObjectURL(u); urlCache.clear();
-    for (const [id, r] of Object.entries(photos)) await putRec("photos", { id, loc: r.loc, created: r.created || Date.now(), blob: dataURLToBlob(r.data) });
-    for (const [id, u] of Object.entries(images)) await putRec("images", { id, blob: dataURLToBlob(u) });
+    for (const b of blobs) await putRec(b.store, b.store === "photos" ? { id: b.id, loc: b.meta.loc, created: b.meta.created || Date.now(), blob: b.blob } : { id: b.id, blob: b.blob });
+    delete data.format; delete data.exported;
     const dev = state.meta.device; state = data; normalizeState(); state.meta.device = dev; state.meta.changes = 0;
+    state.meta.sentPh = state.locs.flatMap(l => l.photos);
     selected = null; $("#editor").hidden = true; document.body.classList.remove("editing");
     $("#title").value = state.meta.title; persist(false);
-    await switchSheet(state.cur); toast(`Restored ${state.sheets.length} sheets, ${state.locs.length} locations`);
+    await switchSheet(state.cur); toast(`Restored ${state.sheets.length} sheets, ${state.locs.length} locations, ${blobs.filter(b => b.store === "photos").length} photos`);
   } catch (err) { alert("That file is not a valid backup from this tool."); }
 };
 
-// ---------- changes file: offline sync between phone and laptop ----------
+// Send changes: all results and notes, plus only the photos not sent before (originals are large)
 async function sendChanges() {
-  const data = { format: "port-audit-changes", device: state.meta.device, exported: new Date().toISOString(), locs: JSON.parse(JSON.stringify(state.locs)), photos: {} };
+  const all = state.locs.flatMap(l => l.photos), sent = new Set(state.meta.sentPh || []);
+  const fresh = all.filter(id => !sent.has(id));
   toast("Preparing changes file...");
-  for (const l of state.locs) for (const id of l.photos) { try { const r = await getRec("photos", id); if (r) data.photos[id] = { loc: r.loc, created: r.created, data: await blobToDataURL(r.blob) }; } catch (e) {} }
-  const name = `port-audit-changes-${isPhone() ? "phone" : "laptop"}-${stamp()}.json`;
-  const file = new File([JSON.stringify(data)], name, { type: "application/json" });
-  try {
-    if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: name }); toast("Changes shared"); return; }
-  } catch (e) { if (e && e.name === "AbortError") return; }
-  download(name, file);
-  toast(`Saved ${name}. Send it to the other device (Teams or OneDrive), then use Merge changes there.`);
+  const blobs = await photoBlobs(fresh);
+  const data = { device: state.meta.device, locs: JSON.parse(JSON.stringify(state.locs)) };
+  const file = packFile("changes", data, blobs, `port-audit-changes-${isPhone() ? "phone" : "laptop"}-${stamp()}.paudit`);
+  const ok = await shareOrDownload(file, `Changes file ready: all results, ${blobs.length} new photo${blobs.length === 1 ? "" : "s"}, ${mb(file.size)}. Send it to the other device and use Merge changes there.`);
+  if (ok) { state.meta.sentPh = [...new Set([...sent, ...fresh])]; persist(false); }
 }
 $("#btn-sendch").onclick = sendChanges;
 $("#btn-merge").onclick = () => $("#mergefile").click();
 $("#mergefile").onchange = async (e) => {
-  const f = e.target.files[0]; e.target.value = ""; if (!f) return;
-  try {
-    const data = JSON.parse(await f.text());
-    if (!data || !Array.isArray(data.locs)) throw new Error("not a changes or backup file");
-    let newSheets = 0, newPhotos = 0;
-    // a full backup can also bring sheets and drawings this device does not have yet
-    if (Array.isArray(data.sheets)) for (const sh of data.sheets) {
-      const mine = getSheet(sh.id);
-      if (!mine || (sh.v || 0) > (mine.v || 0)) {
-        if (mine) Object.assign(mine, sh); else state.sheets.push(sh);
-        for (const w of ["ab", "de"]) { const u = data.images && data.images[`${sh.id}|${w}`]; if (u) { await putRec("images", { id: `${sh.id}|${w}`, blob: dataURLToBlob(u) }); dropURL("images", `${sh.id}|${w}`); } }
-        newSheets++;
+  const files = [...e.target.files]; e.target.value = ""; if (!files.length) return;
+  let newSheets = 0, newPhotos = 0, changed = false;
+  for (const f of files) {
+    try {
+      const { data, blobs } = await unpackFile(f);
+      if (!data || !Array.isArray(data.locs)) throw new Error("not a changes or backup file");
+      // a full backup can also bring sheets and drawings this device does not have yet
+      if (Array.isArray(data.sheets)) for (const sh of data.sheets) {
+        const mine = getSheet(sh.id);
+        if (!mine || (sh.v || 0) > (mine.v || 0)) {
+          if (mine) Object.assign(mine, sh); else state.sheets.push(sh);
+          for (const b of blobs) if (b.store === "images" && b.id.startsWith(sh.id + "|")) { await putRec("images", { id: b.id, blob: b.blob }); dropURL("images", b.id); }
+          newSheets++;
+        }
       }
-    }
-    state.sheets.sort((a, b) => natCmp(a.id, b.id));
-    let have = new Set(); try { have = new Set(await keysOf("photos")); } catch (err) {}
-    for (const [id, r] of Object.entries(data.photos || {})) if (!have.has(id)) { await putRec("photos", { id, loc: r.loc, created: r.created || Date.now(), blob: dataURLToBlob(r.data) }); newPhotos++; }
-    const before = JSON.stringify(state.locs);
-    for (const r of data.locs) mergeLocInto(r);
-    persist(true);
-    renderSheetSel(); if (!SH) await switchSheet(state.cur); else { await loadSheetImage(); render(); if (selected) renderEditor(); }
-    toast(`Merged: ${before === JSON.stringify(state.locs) ? "no new results" : "results updated"}, ${newPhotos} new photo${newPhotos === 1 ? "" : "s"}${newSheets ? `, ${newSheets} sheet${newSheets > 1 ? "s" : ""}` : ""}`);
-  } catch (err) { alert("That file is not a changes or backup file from this tool."); }
+      let have = new Set(); try { have = new Set(await keysOf("photos")); } catch (err) {}
+      for (const b of blobs) if (b.store === "photos" && !have.has(b.id)) { await putRec("photos", { id: b.id, loc: b.meta.loc, created: b.meta.created || Date.now(), blob: b.blob }); newPhotos++; }
+      const before = JSON.stringify(state.locs);
+      for (const r of data.locs) mergeLocInto(r);
+      if (before !== JSON.stringify(state.locs)) changed = true;
+    } catch (err) { alert(`"${f.name}" is not a changes or backup file from this tool.`); }
+  }
+  state.sheets.sort((a, b) => natCmp(a.id, b.id));
+  persist(true);
+  renderSheetSel(); if (!SH) await switchSheet(state.cur); else { await loadSheetImage(); render(); if (selected) renderEditor(); }
+  let missing = 0; try { const have = new Set(await keysOf("photos")); missing = state.locs.flatMap(l => l.photos).filter(id => !have.has(id)).length; } catch (err) {}
+  toast(`Merged ${files.length} file${files.length > 1 ? "s" : ""}: ${changed ? "results updated" : "no new results"}, ${newPhotos} new photo${newPhotos === 1 ? "" : "s"}${newSheets ? `, ${newSheets} sheet${newSheets > 1 ? "s" : ""}` : ""}${missing ? `. ${missing} photo${missing > 1 ? "s are" : " is"} still missing: merge the earlier changes files too.` : ""}`);
 };
-
 // ---------- print ----------
 async function planSVG(sh) {
   const c = sh.crop, u = await imageURL(`${sh.id}|ab`), k = c.w / 1100;
@@ -14045,6 +14123,110 @@ $("#btn-print").onclick = () => { if (selected) closeEditor(); $("#printdlg").sh
 $("#p-cancel").onclick = () => $("#printdlg").close();
 $("#p-go").onclick = () => { const o = { plan: $("#p-plan").checked, plans: $("#p-plans").checked, rep: $("#p-rep").checked, sched: $("#p-sched").checked, photos: $("#p-photos").checked }; $("#printdlg").close(); doPrint(o); };
 window.addEventListener("afterprint", () => { $("#print").innerHTML = ""; });
+
+// ---------- standalone audit file: the tool plus this audit's data in one HTML file ----------
+async function resizePhoto(blob, max) {
+  if (!max) return blob;
+  const url = URL.createObjectURL(blob);
+  try {
+    const im = new Image(); im.src = url; await im.decode();
+    const s = Math.min(1, max / Math.max(im.naturalWidth, im.naturalHeight));
+    if (s === 1 && blob.size < 1.5e6) return blob;
+    const c = document.createElement("canvas"); c.width = Math.round(im.naturalWidth * s); c.height = Math.round(im.naturalHeight * s);
+    c.getContext("2d").drawImage(im, 0, 0, c.width, c.height);
+    const out = await new Promise(r => c.toBlob(r, "image/jpeg", 0.86)); c.width = c.height = 0;
+    return out || blob;
+  } catch (e) { return blob; } finally { URL.revokeObjectURL(url); }
+}
+function standEstimate() {
+  const n = state.locs.reduce((s, l) => s + l.photos.length, 0), v = $("#st-photos").value;
+  const per = v === "none" ? 0 : v === "1600" ? 0.3 : v === "2560" ? 0.7 : 4;
+  const draw = state.sheets.length * ($("#st-design").checked ? 2 : 1) * 1.6;
+  const total = (2 + draw + n * per) * 1.34;
+  $("#st-est").textContent = `${state.sheets.length} sheets, ${state.locs.length} locations, ${n} photos. Estimated file size about ${Math.max(3, Math.round(total))} MB.`;
+}
+$("#btn-stand").onclick = () => {
+  if (!state.sheets.length) { toast("Import the drawings first"); return; }
+  if (selected) closeEditor();
+  $("#st-title").value = state.meta.title || "Port audit";
+  standEstimate(); $("#standdlg").showModal();
+};
+$("#st-photos").onchange = standEstimate; $("#st-design").onchange = standEstimate;
+$("#st-cancel").onclick = () => $("#standdlg").close();
+$("#st-go").onclick = () => {
+  const opts = { title: $("#st-title").value.trim() || "Port audit", photos: $("#st-photos").value, design: $("#st-design").checked };
+  if (/^https?:$/.test(location.protocol)) { buildStandalone(opts, null); return; }
+  // opened as a local file: the browser cannot read its own file, so ask for it once
+  toast("Pick this tool's HTML file (for example Port-Audit.html) so it can be copied");
+  const inp = $("#selffile");
+  inp.onchange = async () => { const f = inp.files[0]; inp.value = ""; if (f) buildStandalone(opts, await f.text()); };
+  inp.click();
+};
+async function buildStandalone(opts, html) {
+  const btn = $("#st-go"); btn.disabled = true;
+  try {
+    if (!html) { const r = await fetch(location.href.split("#")[0], { cache: "no-store" }); if (!r.ok) throw new Error("could not read the tool page"); html = await r.text(); }
+    if (!html.includes('id="pdfjs-worker"')) throw new Error("that file is not this tool");
+    html = html.replace(/<script type="application\/json" id="preload-meta">[\s\S]*?<\/script>\s*<script type="text\/plain" id="preload-pack">[\s\S]*?<\/script>\s*/, "");
+    if (!state.meta.auditId) { state.meta.auditId = uidGen(); persist(false); }
+    const data = JSON.parse(JSON.stringify(state)); data.meta.title = opts.title;
+    const blobs = [];
+    if (opts.photos !== "none") {
+      const ids = state.locs.flatMap(l => l.photos); let i = 0;
+      for (const id of ids) {
+        i++; if (i % 5 === 1) toast(`Preparing photos ${i} of ${ids.length}...`);
+        try { const r = await getRec("photos", id); if (r) blobs.push({ store: "photos", id, meta: { loc: r.loc, created: r.created }, blob: await resizePhoto(r.blob, +opts.photos) }); } catch (e) {}
+      }
+    } else data.locs.forEach(l => { l.photos = []; });
+    if (!opts.design) data.sheets.forEach(s => { s.de = null; });
+    for (const sh of state.sheets) for (const w of opts.design ? ["ab", "de"] : ["ab"]) {
+      try { const r = await getRec("images", `${sh.id}|${w}`); if (r) blobs.push({ store: "images", id: `${sh.id}|${w}`, blob: r.blob }); } catch (e) {}
+    }
+    toast("Building the file...");
+    const pack = packFile("backup", data, blobs, "pack.paudit");
+    const b64 = (await blobToDataURL(pack)).split(",")[1];
+    const meta = JSON.stringify({ id: state.meta.auditId, version: Date.now(), title: opts.title }).replace(/</g, "\\u003c");
+    const block = `<script type="application/json" id="preload-meta">${meta}<\/script>\n<script type="text/plain" id="preload-pack">${b64}<\/script>\n`;
+    const at = html.indexOf('<script type="text/plain" id="pdfjs-worker">');
+    html = html.slice(0, at) + block + html.slice(at);
+    html = html.replace(/<title>[\s\S]*?<\/title>/, `<title>${esc(opts.title)}</title>`);
+    const name = opts.title.replace(/[^\w\- ]+/g, "").trim().replace(/\s+/g, "-") || "port-audit";
+    const file = new File([html], `${name}.html`, { type: "text/html" });
+    download(file.name, file);
+    $("#standdlg").close();
+    toast(`${file.name} created (${mb(file.size)}). Share it privately: OneDrive, Teams or email.`);
+  } catch (e) { alert("Could not create the file: " + e.message); }
+  finally { btn.disabled = false; }
+}
+// first open of a standalone file: load the built-in audit data (or merge a newer copy)
+async function loadPreload() {
+  if (!PRE || state.meta.preVersion === PRE.version) return;
+  const el = document.getElementById("preload-pack"); if (!el) return;
+  try {
+    toast("Loading the audit data...");
+    const blob = await (await fetch("data:application/octet-stream;base64," + el.textContent.trim())).blob();
+    const { data, blobs } = await unpackFile(new File([blob], "pre.paudit"));
+    const fresh = !state.sheets.length && !state.locs.length;
+    if (fresh) {
+      for (const b of blobs) await putRec(b.store, b.store === "photos" ? { id: b.id, loc: b.meta.loc, created: b.meta.created || Date.now(), blob: b.blob } : { id: b.id, blob: b.blob });
+      const dev = uidGen(); state = data; normalizeState(); state.meta.device = dev;
+      state.meta.sentPh = state.locs.flatMap(l => l.photos);
+    } else {
+      // someone already worked in an older copy here: keep their work and add what is new
+      for (const sh of data.sheets) {
+        const mine = getSheet(sh.id);
+        if (!mine || (sh.v || 0) > (mine.v || 0)) { if (mine) Object.assign(mine, sh); else state.sheets.push(sh); for (const b of blobs) if (b.store === "images" && b.id.startsWith(sh.id + "|")) { await putRec("images", { id: b.id, blob: b.blob }); dropURL("images", b.id); } }
+      }
+      let have = new Set(); try { have = new Set(await keysOf("photos")); } catch (e) {}
+      for (const b of blobs) if (b.store === "photos" && !have.has(b.id)) await putRec("photos", { id: b.id, loc: b.meta.loc, created: b.meta.created || Date.now(), blob: b.blob });
+      for (const r of data.locs) mergeLocInto(r);
+      state.sheets.sort((a, b) => natCmp(a.id, b.id));
+    }
+    state.meta.preVersion = PRE.version; state.meta.auditId = PRE.id;
+    $("#title").value = state.meta.title; persist(false);
+    toast(`Loaded ${state.sheets.length} sheets, ${state.locs.length} locations`);
+  } catch (e) { alert("The audit data in this file could not be loaded: " + e.message); }
+}
 
 // ---------- live link: direct laptop <-> phone connection (WebRTC, paired by QR code) ----------
 // No server: the two devices swap a short connection code (QR or copy/paste), then talk directly
@@ -14458,6 +14640,8 @@ async function cleanupOrphans() {
     if (local && isTouch && !dismissed) $("#filewarn").hidden = false;
     $("#filewarn-x").onclick = () => { $("#filewarn").hidden = true; try { sessionStorage.setItem("filewarn-x", "1"); } catch (e) {} requestAnimationFrame(applyVB); };
   }
+  await loadPreload();
+  if (PRE) { $("#btn-stand").textContent = "Save updated standalone file"; document.title = state.meta.title || document.title; }
   renderSheetSel();
   await switchSheet(state.cur);
   cleanupOrphans();
