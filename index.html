@@ -14027,7 +14027,8 @@ async function backup() {
   toast("Preparing backup...");
   const data = JSON.parse(JSON.stringify(state));
   const blobs = await photoBlobs(state.locs.flatMap(l => l.photos));
-  const nPh = blobs.length;
+  const nPh = blobs.length, want = state.locs.reduce((n, l) => n + l.photos.length, 0);
+  if (nPh < want) alert(`${want - nPh} photo${want - nPh === 1 ? "" : "s"} could not be read on this device and will not be in the backup.`);
   for (const sh of state.sheets) for (const w of ["ab", "de"]) { try { const r = await getRec("images", `${sh.id}|${w}`); if (r) blobs.push({ store: "images", id: `${sh.id}|${w}`, blob: r.blob }); } catch (e) {} }
   const file = packFile("backup", data, blobs, `port-audit-backup-${stamp()}.paudit`);
   if (await shareOrDownload(file, `Backup ready: ${nPh} photos, ${blobs.length - nPh} drawings, ${mb(file.size)}`)) { state.meta.changes = 0; persist(false); state.meta.changes = 0; updateBackupBadge(); }
@@ -14055,9 +14056,13 @@ $("#file").onchange = async (e) => {
 // Send changes: all results and notes, plus only the photos not sent before (originals are large)
 async function sendChanges() {
   const all = state.locs.flatMap(l => l.photos), sent = new Set(state.meta.sentPh || []);
-  const fresh = all.filter(id => !sent.has(id));
+  let fresh = all.filter(id => !sent.has(id));
+  const before = all.length - fresh.length;
+  // a saved/shared file may never have reached the other device, so offer to resend older photos
+  if (before && confirm(`${before} of your ${all.length} photos were already in an earlier changes file.\n\nOK = include them again (choose this if unsure)\nCancel = only the ${fresh.length} new photo${fresh.length === 1 ? "" : "s"}`)) fresh = all;
   toast("Preparing changes file...");
   const blobs = await photoBlobs(fresh);
+  if (blobs.length < fresh.length) alert(`${fresh.length - blobs.length} photo${fresh.length - blobs.length === 1 ? "" : "s"} could not be read on this device and will not be in the file.`);
   const data = { device: state.meta.device, locs: JSON.parse(JSON.stringify(state.locs)) };
   const file = packFile("changes", data, blobs, `port-audit-changes-${isPhone() ? "phone" : "laptop"}-${stamp()}.paudit`);
   const ok = await shareOrDownload(file, `Changes file ready: all results, ${blobs.length} new photo${blobs.length === 1 ? "" : "s"}, ${mb(file.size)}. Send it to the other device and use Merge changes there.`);
