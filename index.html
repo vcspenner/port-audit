@@ -13658,7 +13658,7 @@ function renderEditor() {
     info = `The contractor drawing shows ${k.n} label${k.n === 1 ? "" : "s"} here. Check each one on the outlet and mark the result.`;
     const nm = l.labels.filter(x => noted.has(x.t)).length, dp = l.labels.filter(x => (dups.get(x.t) || []).length > 1).length;
     if (nm) info += `<span class="warnline">The contractor noted ${nm} of these as missing on their drawing.</span>`;
-    if (dp) info += `<span class="warnline">${dp} label${dp > 1 ? "s are" : " is"} also used at another location on the drawings.</span>`;
+    if (dp) info += `<span class="warnline">${dp} label${dp > 1 ? "s are" : " is"} also drawn at another outlet on the contractor drawings. Check which outlet really has them.</span>`;
   } else info = "Type the labels you see on this outlet. It will be listed in the report as found on site but not on the drawing.";
   const r = reviewOf(l);
   if (r) {
@@ -13925,8 +13925,8 @@ function reportHTML(forPrint) {
   h += F.extras.length ? `<div class="tw"><table class="${T}"><thead><tr><th>Sheet</th><th>Labels found</th><th>Notes</th><th class="n">Photos</th></tr></thead><tbody>` +
     F.extras.map(l => `<tr${go(l)}><td>${esc(l.sheet)}</td><td class="mono">${esc(extraLabels(l).join(", ") || "(none typed)")}</td><td>${esc(l.notes)}</td><td class="n">${l.photos.length}</td></tr>`).join("") + `</tbody></table></div>` : none("None.");
 
-  h += H("Drawing check: cable counts");
-  h += `<p class="${forPrint ? "" : "sub"}">Design = outlet markings on the original design drawing. Contractor outlets = markings on the contractor sheet. Labels = port labels written on the contractor sheet.</p>`;
+  h += H("Drawings: design vs. contractor cable counts");
+  h += `<p class="${forPrint ? "" : "sub"}">Paperwork only, not what is on site. Design = outlet markings on the official design drawing. Contractor outlets = markings on the contractor (as-built) drawing. Labels = port labels written on the contractor drawing.</p>`;
   h += `<div class="tw"><table class="${T}"><thead><tr><th>Sheet</th><th>Design cables</th><th>Contractor outlets / cables</th><th class="n">Labels drawn</th><th class="n">Contractor says missing</th><th>Check</th></tr></thead><tbody>` +
     F.sheets.map(s => {
       const msgs = [];
@@ -13936,20 +13936,20 @@ function reportHTML(forPrint) {
       return `<tr><td><b>${esc(s.sh.id)}</b></td><td>${s.d ? elevStr(s.d) : "no design sheet imported"}</td><td>${s.a.out || 0} / ${elevStr(s.a)}</td><td class="n">${s.labels}</td><td class="n">${s.noted || ""}</td><td class="${msgs.length ? "bad" : "ok"}">${msgs.length ? esc(msgs.join("; ")) : "matches"}</td></tr>`;
     }).join("") + `</tbody></table></div>`;
 
-  h += H(`Drawing check: contractor lists as missing (${F.notedList.length})`);
-  h += F.notedList.length ? `<p class="${forPrint ? "" : "sub"}">From a note on the contractor sheet listing missing ports.</p><div class="tw"><table class="${T}"><thead><tr><th>Sheet</th><th>Label</th><th>Also drawn at an outlet</th></tr></thead><tbody>` +
+  h += H(`Contractor drawings: ports listed as missing (${F.notedList.length})`);
+  h += F.notedList.length ? `<p class="${forPrint ? "" : "sub"}">From a note on the contractor drawing listing missing ports. Paperwork only, check these on site.</p><div class="tw"><table class="${T}"><thead><tr><th>Sheet</th><th>Label</th><th>Also drawn at an outlet</th></tr></thead><tbody>` +
     F.notedList.map(({ sh, t }) => { const at = (dupMap().get(t) || [])[0]; return `<tr${at ? go(at) : ""}><td>${esc(sh.id)}</td><td class="mono">${esc(t)}</td><td class="mono">${at ? esc(at.sheet + " " + locName(at)) : "no"}</td></tr>`; }).join("") + `</tbody></table></div>` : none("None.");
 
-  h += H(`Drawing check: same label used more than once (${F.dupList.length})`);
-  h += F.dupList.length ? `<div class="tw"><table class="${T}"><thead><tr><th>Label</th><th>Locations</th></tr></thead><tbody>` +
+  h += H(`Contractor drawings: same label drawn twice (${F.dupList.length})`);
+  h += F.dupList.length ? `<p class="${forPrint ? "" : "sub"}">Paperwork only: the contractor wrote these labels at two outlets on their drawings. On site, check which outlet really has the label.</p><div class="tw"><table class="${T}"><thead><tr><th>Label</th><th>Locations</th></tr></thead><tbody>` +
     F.dupList.map(([t, ls]) => `<tr${go(ls[0])}><td class="mono bad">${esc(t)}</td><td class="mono">${ls.map(l => esc(l.sheet + " " + locName(l))).join("<br>")}</td></tr>`).join("") + `</tbody></table></div>` : none("None.");
 
-  h += H(`Drawing check: label written in a different format (${F.fmt.length})`);
+  h += H(`Contractor drawings: label written in a different format (${F.fmt.length})`);
   h += F.fmt.length ? `<div class="tw"><table class="${T}"><thead><tr><th>Sheet</th><th>Drawn as</th><th>Expected format</th></tr></thead><tbody>` +
     F.fmt.map(({ l, x }) => `<tr${go(l)}><td>${esc(l.sheet)}</td><td class="mono bad">${esc(x.raw)}</td><td class="mono">${esc(x.t)}</td></tr>`).join("") + `</tbody></table></div>` : none("None.");
 
   if (F.high.length) {
-    h += H(`Drawing check: port number above 24 (${F.high.length})`);
+    h += H(`Contractor drawings: port number above 24 (${F.high.length})`);
     h += `<div class="tw"><table class="${T}"><thead><tr><th>Sheet</th><th>Label</th></tr></thead><tbody>` + F.high.map(({ l, x }) => `<tr${go(l)}><td>${esc(l.sheet)}</td><td class="mono bad">${esc(x.t)}</td></tr>`).join("") + `</tbody></table></div>`;
   }
   return h;
