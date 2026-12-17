@@ -66,6 +66,11 @@ aside{background:var(--panel);border-left:1px solid var(--line);display:flex;fle
 #minimap{display:none;width:100%;height:170px;border:1px solid var(--line);border-radius:10px;background:#fff;margin:4px 0 8px;touch-action:none}
 .ed-info{font-size:12.5px;color:var(--muted);margin:2px 0 8px}
 .ed-info .warnline{color:var(--warn);font-weight:600;display:block;margin-top:3px}
+.ed-info .rvline{display:block;margin-top:6px;padding:6px 8px;border-radius:6px;border-left:4px solid;font-weight:500}
+.ed-info .rv-ok{border-color:#0f766e;background:#ecfdf5;color:#065f46}
+.ed-info .rv-revisit{border-color:#ea580c;background:#fff7ed;color:#9a3412}
+.ed-info .rv-issue{border-color:#dc2626;background:#fef2f2;color:#991b1b}
+.ed-info .rv-old{opacity:.65}
 .ed-actions{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px}
 #editor label{display:block;font-size:12px;color:var(--muted);margin-top:8px}
 #editor label textarea{display:block;width:100%;margin-top:2px;border:1px solid var(--line);border-radius:7px;padding:6px 8px;background:#fff;color:var(--ink);font-size:14px;resize:vertical;min-height:38px}
@@ -12917,8 +12922,9 @@ const DB_NAME = PRE ? `port-audit-db:${PRE.id}` : "port-audit-db";
 const isTouch = matchMedia("(pointer: coarse)").matches;
 const isPhone = () => matchMedia("(max-width: 700px)").matches;
 const MK = isTouch ? 1.3 : 1;
-const ST_COL = { todo: "#7b8494", part: "#2563eb", ok: "#15803d", issue: "#dc2626", extra: "#7c3aed" };
-const ST_NAME = { todo: "Not checked", part: "In progress", ok: "All OK", issue: "Issue", extra: "Extra outlet" };
+const ST_COL = { todo: "#7b8494", part: "#2563eb", ok: "#15803d", verified: "#0f766e", revisit: "#ea580c", issue: "#dc2626", extra: "#7c3aed" };
+const ST_NAME = { todo: "Not checked", part: "In progress", ok: "All OK", verified: "Verified by photo", revisit: "Revisit", issue: "Issue", extra: "Extra outlet" };
+const ST_ORDER = ["todo", "part", "revisit", "ok", "verified", "issue", "extra"];
 const RES_NAME = { ok: "OK", wrong: "Wrong label", missing: "Missing", "": "Not checked" };
 const LABEL_RE = /^(E\d{3,5})[.\-](\d+)[.\-]U(\d+):(\d+)(?:-(\d+))?$/i;
 const TAG_RE = /^(\d{1,2})-([LMH])$/;
@@ -13023,7 +13029,8 @@ function touchLoc(l, what) {
 // merge a location from another device: newest result per label wins, photos from both are kept
 function mergeLocInto(r) {
   const l = state.locs.find(x => x.uid === r.uid);
-  if (!l) { r.photos = r.photos || []; r.labels = r.labels || []; state.locs.push(r); return; }
+  if (!l) { if (!r.sheet) return; r.photos = r.photos || []; r.labels = r.labels || []; state.locs.push(r); return; }
+  if (r.rv && (!l.rv || (r.rv.at || 0) > (l.rv.at || 0))) l.rv = r.rv;
   const byT = new Map((r.labels || []).map(x => [x.t, x]));
   for (const x of l.labels) { const y = byT.get(x.t); if (y && (y.at || 0) > (x.at || 0)) for (const k of ["st", "seen", "sw", "port", "vlan", "at", "by"]) x[k] = y[k]; }
   if ((r.nAt || 0) > (l.nAt || 0)) { l.notes = r.notes; l.extraText = r.extraText; l.nAt = r.nAt; }
@@ -13054,14 +13061,25 @@ function locCounts(l) {
   for (const x of l.labels) { if (x.st) c++; if (x.st === "wrong" || x.st === "missing") bad++; }
   return { n: l.labels.length, c, bad };
 }
+// photo review result merged in from a review file: { st: "ok" | "revisit" | "issue", note, at }.
+// "ok" and "revisit" no longer apply once the location is changed after the review (it was revisited).
+function reviewOf(l) {
+  const r = l.rv; if (!r || !r.st) return null;
+  const stale = (l.updated || 0) > (r.at || 0);
+  return { ...r, stale, active: r.st === "issue" || !stale };
+}
 function locStatus(l) {
   if (l.extra) return "extra";
-  const k = locCounts(l);
-  if (k.bad) return "issue"; if (!k.c) return "todo"; return k.c === k.n ? "ok" : "part";
+  const k = locCounts(l), r = reviewOf(l);
+  if (k.bad || (r && r.active && r.st === "issue")) return "issue";
+  if (r && r.active && r.st === "revisit") return "revisit";
+  if (!k.c) return "todo";
+  if (k.c < k.n) return "part";
+  return r && r.active && r.st === "ok" ? "verified" : "ok";
 }
 function badgeText(l) {
   const st = locStatus(l), k = locCounts(l);
-  if (st === "extra") return "+"; if (st === "ok") return "\u2713"; if (st === "issue") return "!";
+  if (st === "extra") return "+"; if (st === "ok") return "\u2713"; if (st === "verified") return "\u2713\u2713"; if (st === "issue") return "!"; if (st === "revisit") return "\u21bb";
   return k.c ? `${k.c}/${k.n}` : String(k.n);
 }
 // labels the contractor listed as missing in a note on any sheet
@@ -13435,7 +13453,7 @@ function renderLegend() {
   const locs = sheetLocs(SH.id); if (!locs.length) { el.innerHTML = ""; return; }
   const cnt = {}; locs.forEach(l => { const s = locStatus(l); cnt[s] = (cnt[s] || 0) + 1; });
   el.innerHTML = `<div class="lg-head">${esc(SH.id)} \u00b7 ${bg === "de" && SH.de ? "design" : "contractor"} drawing</div>` +
-    ["todo", "part", "ok", "issue", "extra"].filter(s => cnt[s]).map(s => `<div class="row"><span class="sw" style="background:${ST_COL[s]}"></span><span>${ST_NAME[s]}</span><span style="color:var(--muted);margin-left:auto">${cnt[s]}</span></div>`).join("");
+    ST_ORDER.filter(s => cnt[s]).map(s => `<div class="row"><span class="sw" style="background:${ST_COL[s]}"></span><span>${ST_NAME[s]}</span><span style="color:var(--muted);margin-left:auto">${cnt[s]}</span></div>`).join("");
 }
 function updateHint() {
   const h = $("#hint");
@@ -13642,6 +13660,12 @@ function renderEditor() {
     if (nm) info += `<span class="warnline">The contractor noted ${nm} of these as missing on their drawing.</span>`;
     if (dp) info += `<span class="warnline">${dp} label${dp > 1 ? "s are" : " is"} also used at another location on the drawings.</span>`;
   } else info = "Type the labels you see on this outlet. It will be listed in the report as found on site but not on the drawing.";
+  const r = reviewOf(l);
+  if (r) {
+    const when = r.at ? new Date(r.at).toLocaleDateString(undefined, { day: "numeric", month: "short" }) : "";
+    const head = r.st === "ok" ? "Photo review: all labels confirmed" : r.st === "revisit" ? "Photo review: revisit" : "Photo review: issue";
+    info += `<span class="rvline rv-${r.st}${r.active ? "" : " rv-old"}"><b>${head}</b>${when ? ` (${esc(when)})` : ""}${r.note ? ": " + esc(r.note) : ""}${r.active ? "" : " \u00b7 changed since the review"}</span>`;
+  }
   $("#ed-info").innerHTML = info;
   renderLabels();
   $("#ed-extra-wrap").hidden = !l.extra;
@@ -13695,7 +13719,7 @@ $("#btn-prev").onclick = $("#btn-prev2").onclick = () => stepLoc(-1);
 $("#btn-next").onclick = $("#btn-next2").onclick = () => stepLoc(1);
 
 // ---------- list ----------
-const CHIPS = [["all", "All"], ["todo", "To check"], ["issue", "Issues"], ["ok", "OK"], ["extra", "Extra"]];
+const CHIPS = [["all", "All"], ["todo", "To check"], ["revisit", "Revisit"], ["issue", "Issues"], ["ok", "OK"], ["extra", "Extra"]];
 function renderChips() {
   $("#chips").innerHTML = CHIPS.map(c => `<span class="chip${filter === c[0] ? " on" : ""}" data-f="${c[0]}">${c[1]}</span>`).join("") +
     `<label class="scope"><input type="checkbox" id="allSheets"${allSheets ? " checked" : ""}> All sheets</label>`;
@@ -13712,9 +13736,10 @@ function listLocs() {
   let ls = allSheets ? state.locs.slice() : (SH ? sheetLocs(SH.id) : []);
   ls = ls.filter(l => {
     const s = locStatus(l);
-    if (filter === "todo" && !(s === "todo" || s === "part")) return false;
+    if (filter === "todo" && !(s === "todo" || s === "part" || s === "revisit")) return false;
+    if (filter === "revisit" && s !== "revisit") return false;
     if (filter === "issue" && s !== "issue") return false;
-    if (filter === "ok" && s !== "ok") return false;
+    if (filter === "ok" && !(s === "ok" || s === "verified")) return false;
     if (filter === "extra" && s !== "extra") return false;
     return matchesQ(l);
   });
@@ -13727,17 +13752,18 @@ function renderList() {
     const ls = listLocs();
     el.innerHTML = ls.length ? ls.map(l => {
       const st = locStatus(l), c = ST_COL[st], k = locCounts(l);
-      const bad = l.labels.filter(x => x.st === "wrong" || x.st === "missing");
+      const bad = l.labels.filter(x => x.st === "wrong" || x.st === "missing"), r = reviewOf(l);
+      const rvTxt = r && r.active && r.st !== "ok" && r.note ? ` \u00b7 <b style="color:${ST_COL[r.st]}">${esc(r.note.slice(0, 90))}</b>` : "";
       const l2 = l.extra ? esc(l.notes || "found on site") :
-        `${allSheets ? esc(l.sheet) + " \u00b7 " : ""}${k.c}/${k.n} checked${bad.length ? ` \u00b7 <b>${bad.map(x => esc(x.t.split("-").pop()) + " " + (x.st === "wrong" ? "wrong" + (x.seen ? " (" + esc(x.seen) + ")" : "") : "missing")).join(", ")}</b>` : ""}${l.notes ? " \u00b7 " + esc(l.notes.slice(0, 60)) : ""}`;
+        `${allSheets ? esc(l.sheet) + " \u00b7 " : ""}${k.c}/${k.n} checked${bad.length ? ` \u00b7 <b>${bad.map(x => esc(x.t.split("-").pop()) + " " + (x.st === "wrong" ? "wrong" + (x.seen ? " (" + esc(x.seen) + ")" : "") : "missing")).join(", ")}</b>` : ""}${rvTxt}${l.notes ? " \u00b7 " + esc(l.notes.slice(0, 60)) : ""}`;
       return `<div class="item${l.uid === selected ? " sel" : ""}" data-uid="${l.uid}"><div class="l1"><span class="idchip" style="background:${c}">${esc(badgeText(l))}</span>
         <span class="nm">${esc(locName(l))}</span>${l.photos.length ? `<span class="pc" title="Photos">\u{1F4F7}${l.photos.length}</span>` : ""}<span class="st" style="color:${c}">${ST_NAME[st]}</span></div>
         <div class="l2">${l2}</div></div>`;
     }).join("") : `<div class="empty-list">Nothing matches.</div>`;
   }
   const scope = allSheets ? state.locs : (SH ? sheetLocs(SH.id) : []);
-  let n = 0, c = 0, bad = 0; for (const l of scope) { if (l.extra) continue; const k = locCounts(l); n += k.n; c += k.c; bad += k.bad; }
-  $("#stats").textContent = n ? `${c} of ${n} labels checked${bad ? ` \u00b7 ${bad} issue${bad > 1 ? "s" : ""}` : ""}${allSheets ? " (all sheets)" : SH ? " on " + SH.id : ""}` : "";
+  let n = 0, c = 0, bad = 0, rv = 0; for (const l of scope) { if (l.extra) continue; const k = locCounts(l); n += k.n; c += k.c; bad += k.bad; if (locStatus(l) === "revisit") rv++; }
+  $("#stats").textContent = n ? `${c} of ${n} labels checked${bad ? ` \u00b7 ${bad} issue${bad > 1 ? "s" : ""}` : ""}${rv ? ` \u00b7 ${rv} to revisit` : ""}${allSheets ? " (all sheets)" : SH ? " on " + SH.id : ""}` : "";
   $("#prog").style.width = n ? (100 * c / n).toFixed(1) + "%" : "0";
   $("#tab-count").textContent = n ? `(${c}/${n})` : "";
 }
@@ -13855,11 +13881,15 @@ function findings() {
     }
   }
   const siteDups = [...phys.entries()].filter(v => v[1].length > 1).sort((a, b) => natCmp(a[0], b[0]));
-  return { field, extras, fmt, high, dupList, sheets, notedList, noted, siteDups };
+  const review = state.locs.filter(l => { const r = reviewOf(l); return r && r.active && r.st !== "ok"; })
+    .sort((a, b) => (a.rv.st === "issue" ? 0 : 1) - (b.rv.st === "issue" ? 0 : 1) || natCmp(a.sheet, b.sheet) || locSort(a, b));
+  const verified = state.locs.filter(l => locStatus(l) === "verified").length;
+  return { field, extras, fmt, high, dupList, sheets, notedList, noted, siteDups, review, verified };
 }
 function updateReportBadge() {
   let n = 0; for (const l of state.locs) for (const x of l.labels) if (x.st === "wrong" || x.st === "missing") n++;
-  n += state.locs.filter(l => l.extra).length + findings().siteDups.length;
+  const F = findings();
+  n += state.locs.filter(l => l.extra).length + F.siteDups.length + F.review.length;
   $("#btn-report").innerHTML = "Report" + (n ? `<span class="badge">${n}</span>` : "");
 }
 const elevStr = (o) => o ? `${o.n} (L ${o.L} \u00b7 M ${o.M} \u00b7 H ${o.H})` : "\u2014";
@@ -13877,6 +13907,14 @@ function reportHTML(forPrint) {
   h += F.field.length ? `<div class="tw"><table class="${T}"><thead><tr><th>Sheet</th><th>Location</th><th>Contractor label</th><th>Result</th><th>Label on site reads</th><th>LinkRunner</th><th>Notes</th></tr></thead><tbody>` +
     F.field.map(({ l, x }) => `<tr${go(l)}><td>${esc(l.sheet)}</td><td class="mono">${esc(locName(l))}</td><td class="mono"><b>${esc(x.t)}</b></td><td class="bad">${RES_NAME[x.st]}</td><td class="mono">${esc(x.seen)}</td><td>${esc([x.sw, x.port, x.vlan ? "VLAN " + x.vlan : ""].filter(Boolean).join(" "))}</td><td>${esc(l.notes)}</td></tr>`).join("") + `</tbody></table></div>`
     : none("Nothing found yet.");
+
+  if (F.review.length || F.verified) {
+    h += H(`Photo review: issues and outlets to revisit (${F.review.length})`);
+    h += `<p class="${forPrint ? "" : "sub"}">From reviewing the photos. ${F.verified} location${F.verified === 1 ? "" : "s"} had every label confirmed by photo.</p>`;
+    h += F.review.length ? `<div class="tw"><table class="${T}"><thead><tr><th>Sheet</th><th>Location</th><th>Result</th><th>Details</th></tr></thead><tbody>` +
+      F.review.map(l => `<tr${go(l)}><td>${esc(l.sheet)}</td><td class="mono">${esc(locName(l))}</td><td class="${l.rv.st === "issue" ? "bad" : ""}" style="${l.rv.st === "revisit" ? `color:${ST_COL.revisit};font-weight:600` : ""}">${ST_NAME[l.rv.st]}</td><td>${esc(l.rv.note || "")}</td></tr>`).join("") + `</tbody></table></div>`
+      : none("Nothing to revisit.");
+  }
 
   h += H(`Found on site: same label at more than one place (${F.siteDups.length})`);
   h += F.siteDups.length ? `<p class="${forPrint ? "" : "sub"}">Across all sheets. A label counts as seen when marked OK, typed as what a wrong label reads, or typed at an extra outlet.</p><div class="tw"><table class="${T}"><thead><tr><th>Label</th><th>Seen at</th></tr></thead><tbody>` +
@@ -14072,7 +14110,7 @@ $("#btn-sendch").onclick = sendChanges;
 $("#btn-merge").onclick = () => $("#mergefile").click();
 $("#mergefile").onchange = async (e) => {
   const files = [...e.target.files]; e.target.value = ""; if (!files.length) return;
-  let newSheets = 0, newPhotos = 0, changed = false;
+  let newSheets = 0, newPhotos = 0, changed = false, reviewed = 0;
   for (const f of files) {
     try {
       const { data, blobs } = await unpackFile(f);
@@ -14089,7 +14127,7 @@ $("#mergefile").onchange = async (e) => {
       let have = new Set(); try { have = new Set(await keysOf("photos")); } catch (err) {}
       for (const b of blobs) if (b.store === "photos" && !have.has(b.id)) { await putRec("photos", { id: b.id, loc: b.meta.loc, created: b.meta.created || Date.now(), blob: b.blob }); newPhotos++; }
       const before = JSON.stringify(state.locs);
-      for (const r of data.locs) mergeLocInto(r);
+      for (const r of data.locs) { const had = (getLoc(r.uid) || {}).rv; mergeLocInto(r); if (r.rv && had !== r.rv && (getLoc(r.uid) || {}).rv === r.rv) reviewed++; }
       if (before !== JSON.stringify(state.locs)) changed = true;
     } catch (err) { alert(`"${f.name}" is not a changes or backup file from this tool.`); }
   }
@@ -14097,7 +14135,7 @@ $("#mergefile").onchange = async (e) => {
   persist(true);
   renderSheetSel(); if (!SH) await switchSheet(state.cur); else { await loadSheetImage(); render(); if (selected) renderEditor(); }
   let missing = 0; try { const have = new Set(await keysOf("photos")); missing = state.locs.flatMap(l => l.photos).filter(id => !have.has(id)).length; } catch (err) {}
-  toast(`Merged ${files.length} file${files.length > 1 ? "s" : ""}: ${changed ? "results updated" : "no new results"}, ${newPhotos} new photo${newPhotos === 1 ? "" : "s"}${newSheets ? `, ${newSheets} sheet${newSheets > 1 ? "s" : ""}` : ""}${missing ? `. ${missing} photo${missing > 1 ? "s are" : " is"} still missing: merge the earlier changes files too.` : ""}`);
+  toast(`Merged ${files.length} file${files.length > 1 ? "s" : ""}: ${changed ? "results updated" : "no new results"}, ${newPhotos} new photo${newPhotos === 1 ? "" : "s"}${newSheets ? `, ${newSheets} sheet${newSheets > 1 ? "s" : ""}` : ""}${reviewed ? `, ${reviewed} photo review result${reviewed > 1 ? "s" : ""}` : ""}${missing ? `. ${missing} photo${missing > 1 ? "s are" : " is"} still missing: merge the earlier changes files too.` : ""}`);
 };
 // ---------- print ----------
 async function planSVG(sh) {
@@ -14105,7 +14143,7 @@ async function planSVG(sh) {
   return `<svg class="pplan" viewBox="${c.x} ${c.y} ${c.w} ${c.h}" xmlns="http://www.w3.org/2000/svg">${u ? `<image href="${u}" x="${c.x}" y="${c.y}" width="${c.w}" height="${c.h}" preserveAspectRatio="none"/>` : ""}` +
     sheetLocs(sh.id).map(l => locSVG(l, k, false)).join("") + `</svg>`;
 }
-const legendPrint = () => ["todo", "part", "ok", "issue", "extra"].map(s => `<span><span class="sw" style="background:${ST_COL[s]}"></span>${ST_NAME[s]}</span>`).join("");
+const legendPrint = () => ST_ORDER.filter(s => (s !== "revisit" && s !== "verified") || state.locs.some(l => l.rv)).map(s => `<span><span class="sw" style="background:${ST_COL[s]}"></span>${ST_NAME[s]}</span>`).join("");
 async function doPrint(o) {
   const title = esc(state.meta.title || "Port audit"), date = nowStr(); let h = "";
   const sheets = o.plans ? state.sheets : o.plan && SH ? [SH] : [];
